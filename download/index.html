@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Swipe Trip をダウンロード</title>
+<meta name="robots" content="noindex">
+<style>
+  :root {
+    --bg: #03342c;
+    --accent: #f7a327;
+    --text: #ffffff;
+    --text-dim: #b7c9c4;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Yu Gothic", sans-serif;
+    min-height: 100%;
+  }
+  .wrap {
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 32px 24px;
+    text-align: center;
+  }
+  .logo {
+    font-size: 15px;
+    letter-spacing: 0.08em;
+    color: var(--text-dim);
+    margin-bottom: 18px;
+  }
+  h1 {
+    font-size: 26px;
+    line-height: 1.5;
+    margin: 0 0 12px;
+    font-weight: 800;
+  }
+  h1 .accent { color: var(--accent); }
+  p.sub {
+    color: var(--text-dim);
+    font-size: 15px;
+    margin: 0 0 32px;
+  }
+  .buttons {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    width: 100%;
+    max-width: 320px;
+  }
+  .btn {
+    display: block;
+    padding: 16px 20px;
+    border-radius: 14px;
+    text-decoration: none;
+    font-weight: 700;
+    font-size: 16px;
+  }
+  .btn-primary {
+    background: var(--accent);
+    color: #03342c;
+  }
+  .btn-secondary {
+    background: rgba(255,255,255,0.08);
+    color: var(--text);
+    border: 1px solid rgba(255,255,255,0.25);
+  }
+  .spinner {
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    border: 3px solid rgba(255,255,255,0.2);
+    border-top-color: var(--accent);
+    animation: spin 0.8s linear infinite;
+    margin-bottom: 20px;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .hidden { display: none; }
+  footer {
+    margin-top: 40px;
+    color: rgba(255,255,255,0.35);
+    font-size: 12px;
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="logo">SWIPE TRIP</div>
+
+  <div id="redirecting">
+    <div class="spinner"></div>
+    <p class="sub">ストアに移動しています…</p>
+  </div>
+
+  <div id="manual" class="hidden">
+    <h1>王道スポットを<br><span class="accent">スワイプで決める。</span></h1>
+    <p class="sub">Swipe Trip をインストール</p>
+    <div class="buttons">
+      <a id="btn-ios" class="btn btn-primary" href="https://apps.apple.com/jp/app/id6788301466">iPhoneでインストール</a>
+      <a id="btn-android" class="btn btn-primary" href="https://play.google.com/store/apps/details?id=com.koheiwaseda.travelapp">Androidでインストール</a>
+    </div>
+  </div>
+
+  <footer>swipetrip</footer>
+</div>
+
+<script>
+(function () {
+  var APP_STORE_URL = 'https://apps.apple.com/jp/app/id6788301466';
+  var PLAY_STORE_URL = 'https://play.google.com/store/apps/details?id=com.koheiwaseda.travelapp';
+
+  var ua = navigator.userAgent || '';
+  var isIOS = /iPhone|iPad|iPod/i.test(ua);
+  var isAndroid = /Android/i.test(ua);
+
+  function showManual(primaryOnly) {
+    document.getElementById('redirecting').classList.add('hidden');
+    var manual = document.getElementById('manual');
+    manual.classList.remove('hidden');
+    if (primaryOnly === 'ios') {
+      document.getElementById('btn-android').classList.remove('btn-primary');
+      document.getElementById('btn-android').classList.add('btn-secondary');
+    } else if (primaryOnly === 'android') {
+      document.getElementById('btn-ios').classList.remove('btn-primary');
+      document.getElementById('btn-ios').classList.add('btn-secondary');
+    }
+  }
+
+  if (isIOS && !isAndroid) {
+    window.location.replace(APP_STORE_URL);
+    setTimeout(function () { showManual('ios'); }, 1200);
+  } else if (isAndroid && !isIOS) {
+    window.location.replace(PLAY_STORE_URL);
+    setTimeout(function () { showManual('android'); }, 1200);
+  } else {
+    showManual();
+  }
+})();
+</script>
+</body>
+</html>
