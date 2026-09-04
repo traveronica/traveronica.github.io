@@ -127,10 +127,45 @@
 (function () {
   var APP_STORE_URL = 'https://apps.apple.com/jp/app/id6788301466';
   var PLAY_STORE_URL = 'https://play.google.com/store/apps/details?id=com.koheiwaseda.travelapp';
+  var APP_STORE_PROVIDER_TOKEN = '129132145';
 
   var ua = navigator.userAgent || '';
   var isIOS = /iPhone|iPad|iPod/i.test(ua);
   var isAndroid = /Android/i.test(ua);
+
+  // 計測ラベル(?ref=yt-en 等)を取得。許可リスト方式で検証し、合致しない値は
+  // 「ラベル無し」として扱う(URL/パラメータ注入を防ぐため、禁止文字の除去はしない)。
+  function getRefLabel() {
+    var params;
+    try { params = new URLSearchParams(location.search || ''); } catch (e) { return ''; }
+    var v = params.get('ref') || '';
+    return /^[A-Za-z0-9_-]{1,40}$/.test(v) ? v : '';
+  }
+  var refLabel = getRefLabel();
+
+  // Play: referrer にUTMを載せる。UTM同士を区切る & は生のまま書かず、
+  // 文字列全体をencodeURIComponentすること(そうしないと最初のUTMで値が切れる)。
+  function buildPlayUrl() {
+    if (!refLabel) return PLAY_STORE_URL;
+    var utm = 'utm_source=swipetrip&utm_medium=dl_page&utm_campaign=' + refLabel;
+    return PLAY_STORE_URL + '&referrer=' + encodeURIComponent(utm);
+  }
+
+  // App Store: プロバイダトークン未設定の間はURLを変えない(フェイルクローズ)。
+  // pt無しでct等だけ付けるとApp Store Connect側で無効なリンク扱いになりうるため。
+  function buildAppStoreUrl() {
+    if (!refLabel || !APP_STORE_PROVIDER_TOKEN) return APP_STORE_URL;
+    return APP_STORE_URL + '?pt=' + encodeURIComponent(APP_STORE_PROVIDER_TOKEN) +
+      '&ct=' + encodeURIComponent(refLabel) + '&mt=8';
+  }
+
+  var appStoreTarget = buildAppStoreUrl();
+  var playStoreTarget = buildPlayUrl();
+
+  // 手動ボタンのhrefは、UA分岐に関係なく必ず計測付きURLへ更新する
+  // (PCでは転送しないため、ここを更新しないと計測が半分抜ける)。
+  document.getElementById('btn-ios').setAttribute('href', appStoreTarget);
+  document.getElementById('btn-android').setAttribute('href', playStoreTarget);
 
   function showManual(primaryOnly) {
     document.getElementById('redirecting').classList.add('hidden');
@@ -146,10 +181,10 @@
   }
 
   if (isIOS && !isAndroid) {
-    window.location.replace(APP_STORE_URL);
+    window.location.replace(appStoreTarget);
     setTimeout(function () { showManual('ios'); }, 1200);
   } else if (isAndroid && !isIOS) {
-    window.location.replace(PLAY_STORE_URL);
+    window.location.replace(playStoreTarget);
     setTimeout(function () { showManual('android'); }, 1200);
   } else {
     showManual();

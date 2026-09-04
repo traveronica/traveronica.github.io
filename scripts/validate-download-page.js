@@ -174,23 +174,44 @@ function checkFile(file) {
   check('インラインJSの構文が正しい', syntaxOk, syntaxErr);
 
   // UA分岐の実挙動(iPhone / Android / PC の3系統)
-  function simulate(ua) {
+  //
+  // 計測タグ対応(2026-09-04): 第2引数 search に `?ref=yt-en` 形式のクエリ文字列を渡せる。
+  // ページ側は location.search からキャンペーンラベルを読み、ストアURLに計測パラメータを
+  // 付けてから転送する想定のため、サンドボックスの location に search を持たせる。
+  // 第3引数 srcOverride は、インラインJS内の定数(APP_STORE_PROVIDER_TOKENなど)を
+  // 差し替えた状態を試すためのもの。未指定なら実ファイルのインラインJSをそのまま使う。
+  //
+  // btn-ios / btn-android は href を書き換えられる想定なので、getElementByIdが返す
+  // 擬似要素に href プロパティとsetAttributeを持たせ、書き換え後の値を観測できるようにする。
+  function simulate(ua, search, srcOverride) {
     const calls = [];
     const els = {};
     for (const id of ['redirecting', 'manual', 'btn-ios', 'btn-android']) {
-      els[id] = { cls: new Set(id === 'manual' ? ['hidden'] : []),
-        classList: { add(c) { els[id].cls.add(c); }, remove(c) { els[id].cls.delete(c); } } };
+      els[id] = { cls: new Set(id === 'manual' ? ['hidden'] : []), href: '',
+        classList: { add(c) { els[id].cls.add(c); }, remove(c) { els[id].cls.delete(c); } },
+        setAttribute(k, v) { if (k === 'href') els[id].href = v; },
+        getAttribute(k) { return k === 'href' ? els[id].href : undefined; } };
     }
+    els['btn-ios'].href = appConst || '';
+    els['btn-android'].href = playConst || '';
+    const loc = { replace: u => calls.push(u), search: search || '', href: 'https://traveronica.github.io/download/' + (search || '') };
     const sandbox = {
       navigator: { userAgent: ua },
       document: { getElementById: id => els[id] },
-      window: { location: { replace: u => calls.push(u) } },
+      window: { location: loc },
+      location: loc,
+      encodeURIComponent,
+      decodeURIComponent,
+      URLSearchParams,
       setTimeout: fn => fn(),
     };
     sandbox.window.document = sandbox.document;
-    try { vm.createContext(sandbox); new vm.Script(inline).runInContext(sandbox); }
+    sandbox.window.encodeURIComponent = encodeURIComponent;
+    sandbox.window.URLSearchParams = URLSearchParams;
+    try { vm.createContext(sandbox); new vm.Script(srcOverride || inline).runInContext(sandbox); }
     catch (e) { return { error: e.message }; }
     return { redirected: calls[0], manualShown: !els.manual.cls.has('hidden'),
+      iosHref: els['btn-ios'].href, androidHref: els['btn-android'].href,
       iosClasses: [...els['btn-ios'].cls], androidClasses: [...els['btn-android'].cls] };
   }
   if (syntaxOk) {
@@ -202,6 +223,82 @@ function checkFile(file) {
     check('PC: 転送せず手動ボタンを表示', !pc.redirected && pc.manualShown, JSON.stringify(pc));
     check('全経路で最終的に手動ボタンが表示される(転送失敗時のフォールバック)',
       iphone.manualShown && android.manualShown && pc.manualShown);
+
+    // -----------------------------------------------------------------------
+    // 計測タグ(?ref=)の伝播。2026-09-04追加。
+    //
+    // 目的: 動画→DLページ→ストアの流入を、動画1本ごとにストア側の獲得レポートで
+    // 数えられるようにする。Play は referrer に UTM を載せると Play Console の
+    // 「トラッキング対象チャネル(UTM)」に出る。事前のトークン取得は不要。
+    // iOS は pt(プロバイダトークン)が無いと ct を付けても ASC 側で無効な
+    // リンク扱いになりうるため、トークン未設定の間は URL を変えない(フェイルクローズ)。
+    // これは本体アプリ側 app/t/[token]+api.ts の buildAppStoreUrl と同じ方針。
+    //
+    // ラベルの語彙は既存の `?ref=yt-en` 規約(Marketing/Movie/en/チャンネル設定.md)を流用する。
+    // -----------------------------------------------------------------------
+    const REF = 'yt-en';
+    const EXPECTED_UTM = encodeURIComponent(
+      `utm_source=swipetrip&utm_medium=dl_page&utm_campaign=${REF}`
+    );
+
+    // (1) 最重要の回帰ガード: ref が無いときは今までと1文字も変わらないこと。
+    // 既存の転送・href検査は ref 無しで走っているため、ここでは「余計な
+    // クエリが足されていないか」を明示的に見る。
+    const noRef = simulate('Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36', '');
+    check('ref無し: Android転送先が従来どおり(余計なクエリを足さない)',
+      noRef.redirected === playConst, JSON.stringify(noRef.redirected));
+    const noRefIos = simulate('Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15', '');
+    check('ref無し: iPhone転送先が従来どおり',
+      noRefIos.redirected === appConst, JSON.stringify(noRefIos.redirected));
+
+    // (2) ref 有り: Play の referrer が付く(転送先・手動ボタンの両方)
+    const withRef = simulate('Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36', `?ref=${REF}`);
+    check('ref有り: Android転送先にreferrerのUTMが付く',
+      typeof withRef.redirected === 'string' && withRef.redirected === `${playConst}&referrer=${EXPECTED_UTM}`,
+      JSON.stringify(withRef.redirected));
+    const withRefPc = simulate('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36', `?ref=${REF}`);
+    check('ref有り: 手動のAndroidボタンのhrefにもreferrerが付く',
+      withRefPc.androidHref === `${playConst}&referrer=${EXPECTED_UTM}`,
+      JSON.stringify(withRefPc.androidHref));
+
+    // (3) UTM同士の区切り `&` を生で書くと値が最初の1つで切れて計測が壊れる。
+    // referrer の値の内側に生の `&` や `=` が残っていないことを見る
+    // (encodeURIComponent されていれば %26 / %3D になっているはず)。
+    const refPart = typeof withRef.redirected === 'string'
+      ? (withRef.redirected.split('&referrer=')[1] || '') : '';
+    check('ref有り: referrerの値が丸ごとURLエンコードされている(生の&で分断されない)',
+      refPart.length > 0 && !refPart.includes('&') && !refPart.includes('='),
+      `referrer=${refPart}`);
+
+    // (4) 不正なラベルは無視する(URL/パラメータ注入の防止)。
+    // 許可するのは英数字・ハイフン・アンダースコアのみ、1〜40文字。
+    for (const bad of ['a&b=c', '../evil', 'x y', 'ラベル', 'a'.repeat(41), '']) {
+      const r = simulate('Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36',
+        `?ref=${encodeURIComponent(bad)}`);
+      check(`不正なref(${JSON.stringify(bad).slice(0, 20)})は計測パラメータを付けない`,
+        r.redirected === playConst, JSON.stringify(r.redirected));
+    }
+
+    // (5) iOS はプロバイダトークン未設定の間、ref があってもURLを変えない。
+    const iosWithRef = simulate('Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15', `?ref=${REF}`);
+    const ptConst = (src.match(/APP_STORE_PROVIDER_TOKEN\s*=\s*'([^']*)'/) || [])[1];
+    check('APP_STORE_PROVIDER_TOKEN定数が存在する', ptConst !== undefined, `値=${JSON.stringify(ptConst)}`);
+    if (ptConst === '') {
+      check('iOS: プロバイダトークン未設定の間はrefがあってもURLを変えない(フェイルクローズ)',
+        iosWithRef.redirected === appConst, JSON.stringify(iosWithRef.redirected));
+      // (6) トークンを入れれば ct が付くこと。定数だけ差し替えて評価する
+      // (この検査があるので「未設定だから何も起きない」を配線忘れの言い訳にできない)。
+      const patched = inline.replace(/APP_STORE_PROVIDER_TOKEN\s*=\s*''/, "APP_STORE_PROVIDER_TOKEN = '123456'");
+      const iosPatched = simulate('Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15',
+        `?ref=${REF}`, patched);
+      check('iOS: トークンを入れるとpt/ct/mtが付く(配線されていることの確認)',
+        iosPatched.redirected === `${appConst}?pt=123456&ct=${REF}&mt=8`,
+        JSON.stringify(iosPatched.redirected));
+    } else {
+      check('iOS: プロバイダトークン設定済みならct が付く',
+        iosWithRef.redirected === `${appConst}?pt=${encodeURIComponent(ptConst)}&ct=${REF}&mt=8`,
+        JSON.stringify(iosWithRef.redirected));
+    }
   } else {
     check('iPhone: App Storeへ転送', false, 'JS構文エラーのためスキップ');
     check('Android: Playへ転送', false, 'JS構文エラーのためスキップ');
