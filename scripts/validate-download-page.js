@@ -263,6 +263,9 @@ function checkFile(file) {
     // -----------------------------------------------------------------------
     const NS = 'dl_';
     const REF = 'yt-en';
+    // App Store Connect のプロバイダトークン。ja/en の両ページで同一でなければならない
+    // （片方を1桁タイポしても、ファイル単位の検査だけでは両方緑になってしまうため）。
+    const EXPECTED_PT = '129132145';
     const utmFor = (label) => encodeURIComponent(
       `utm_source=swipetrip&utm_medium=dl_page&utm_campaign=${NS}${label}`
     );
@@ -325,22 +328,53 @@ function checkFile(file) {
       refPart.length > 0 && !refPart.includes('&') && !refPart.includes('='),
       `referrer=${refPart}`);
 
-    // (8) iOS。プロバイダトークンのフェイルクローズと、入れた時の配線を両方見る。
+    // (8) iOS。プロバイダトークンの検査。
+    // ⚠️ 当初これを `if (ptConst === '')` で分岐させたため、実ファイルにトークンが
+    // 入っている今、フェイルクローズ側の検査が一度も実行されない「死に枝」になっていた
+    // （opusレビューのmajorで検出）。実装から `if (!APP_STORE_PROVIDER_TOKEN) return
+    // APP_STORE_URL;` を消しても全ファイル緑のまま通る状態だった。しかもこれは
+    // 「pt無しでctだけ付けるとASC側で無効なリンク扱いになりうる」という、この実装が
+    // 守ると宣言した唯一の項目である。**実ファイルの値に依存せず両方向を常に検査する。**
     const ptConst = (src.match(/APP_STORE_PROVIDER_TOKEN\s*=\s*'([^']*)'/) || [])[1];
     check('APP_STORE_PROVIDER_TOKEN定数が存在する', ptConst !== undefined, `値=${JSON.stringify(ptConst)}`);
+    check('APP_STORE_PROVIDER_TOKENが期待値と一致する(ja/enでの取り違え・タイポ検出)',
+      ptConst === EXPECTED_PT, `実際=${JSON.stringify(ptConst)} 期待=${EXPECTED_PT}`);
+
+    // 8-a) トークンを空にした版でフェイルクローズすること（実ファイルの値に関わらず常に走る）
+    const emptied = inline.replace(/APP_STORE_PROVIDER_TOKEN\s*=\s*'[^']*'/, "APP_STORE_PROVIDER_TOKEN = ''");
+    check('iOS: トークンが空ならrefがあってもURLを変えない(フェイルクローズ・常時検査)',
+      simulate(ua.ios, `?ref=${REF}`, emptied).redirected === appConst,
+      JSON.stringify(simulate(ua.ios, `?ref=${REF}`, emptied).redirected));
+
+    // 8-b) トークンが入っていれば pt/ct/mt が名前空間つきで付くこと
     const iosWithRef = simulate(ua.ios, `?ref=${REF}`);
-    if (ptConst === '') {
-      check('iOS: トークン未設定ならrefがあってもURLを変えない(フェイルクローズ)',
-        iosWithRef.redirected === appConst, JSON.stringify(iosWithRef.redirected));
-      const patched = inline.replace(/APP_STORE_PROVIDER_TOKEN\s*=\s*''/, "APP_STORE_PROVIDER_TOKEN = '123456'");
-      check('iOS: トークンを入れるとpt/ct/mtが付く(配線されていることの確認)',
-        simulate(ua.ios, `?ref=${REF}`, patched).redirected === appFor(REF, '123456'));
-    } else {
-      check('iOS: トークン設定済みならct が名前空間つきで付く',
-        iosWithRef.redirected === appFor(REF, ptConst), JSON.stringify(iosWithRef.redirected));
-      check('iOS: ref無しでも ct=dl_default が付く',
-        simulate(ua.ios, '').redirected === appFor('default', ptConst),
-        JSON.stringify(simulate(ua.ios, '').redirected));
+    check('iOS: ct が名前空間つきで付く',
+      iosWithRef.redirected === appFor(REF, ptConst), JSON.stringify(iosWithRef.redirected));
+    check('iOS: ref無しでも ct=dl_default が付く',
+      simulate(ua.ios, '').redirected === appFor('default', ptConst),
+      JSON.stringify(simulate(ua.ios, '').redirected));
+
+    // (9) 手動ボタンの href。Android側だけ検査していてiOS側が抜けていた
+    // （opusレビューのmajorで検出）。PC/Macでは自動転送しないため、iOSボタンの
+    // href更新が消えるとMac経由のiOSインストール導線が丸ごと無計測になる。
+    // 実装側コメントが「ここを更新しないと計測が半分抜ける」と書いている経路そのもの。
+    check('ref有り: 手動のiOSボタンのhrefにもpt/ctが付く',
+      withRefPc.iosHref === appFor(REF, ptConst), JSON.stringify(withRefPc.iosHref));
+    check('ref無し: 手動のiOSボタンのhrefは dl_default になる',
+      simulate(ua.pc, '').iosHref === appFor('default', ptConst),
+      JSON.stringify(simulate(ua.pc, '').iosHref));
+    check('ref無し: 手動のAndroidボタンのhrefは dl_default になる',
+      simulate(ua.pc, '').androidHref === playFor('default'),
+      JSON.stringify(simulate(ua.pc, '').androidHref));
+
+    // (10) scriptタグは参照する要素より後ろに置くこと。
+    // インラインJSは冒頭で getElementById(...).setAttribute を無条件・同期実行するため、
+    // scriptが要素より前に来ると例外で転送もフォールバックも全訪問者で死ぬ。
+    // simulate() の擬似DOMは常に要素を返すのでこの回帰を検出できない＝ソース順で見る。
+    for (const id of ['btn-ios', 'btn-android']) {
+      check(`<script>が id="${id}" より後ろにある(要素未生成での例外を防ぐ)`,
+        src.indexOf('<script>') > src.indexOf(`id="${id}"`),
+        `script=${src.indexOf('<script>')} / ${id}=${src.indexOf(`id="${id}"`)}`);
     }
   } else {
     check('iPhone: App Storeへ転送', false, 'JS構文エラーのためスキップ');

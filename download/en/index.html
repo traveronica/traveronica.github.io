@@ -172,7 +172,7 @@
   function buildAppStoreUrl() {
     if (!APP_STORE_PROVIDER_TOKEN) return APP_STORE_URL;
     return APP_STORE_URL + '?pt=' + encodeURIComponent(APP_STORE_PROVIDER_TOKEN) +
-      '&ct=' + namespacedLabel + '&mt=8';
+      '&ct=' + encodeURIComponent(namespacedLabel) + '&mt=8';
   }
 
   var appStoreTarget = buildAppStoreUrl();
