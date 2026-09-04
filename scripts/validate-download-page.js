@@ -371,11 +371,36 @@ function checkFile(file) {
     // インラインJSは冒頭で getElementById(...).setAttribute を無条件・同期実行するため、
     // scriptが要素より前に来ると例外で転送もフォールバックも全訪問者で死ぬ。
     // simulate() の擬似DOMは常に要素を返すのでこの回帰を検出できない＝ソース順で見る。
+    // UA判定を含むインラインscriptの開始位置。リテラル `<script>` を indexOf で探すと
+    // (a)インライン側に属性が1つでも付くと -1 になって偽陽性の赤、(b)head に素の
+    // <script> を足しただけで赤、になる。inline抽出と同じ正規表現で「srcを持たない
+    // scriptタグ」の開始位置を取る。
+    const inlineScriptPos = (() => {
+      const m = /<script(?![^>]*\bsrc=)[^>]*>/.exec(src);
+      return m ? m.index : -1;
+    })();
+    check('srcなしの<script>ブロックが存在する', inlineScriptPos >= 0, `pos=${inlineScriptPos}`);
     for (const id of ['btn-ios', 'btn-android']) {
-      check(`<script>が id="${id}" より後ろにある(要素未生成での例外を防ぐ)`,
-        src.indexOf('<script>') > src.indexOf(`id="${id}"`),
-        `script=${src.indexOf('<script>')} / ${id}=${src.indexOf(`id="${id}"`)}`);
+      check(`インラインscriptが id="${id}" より後ろにある(要素未生成での例外を防ぐ)`,
+        inlineScriptPos > src.indexOf(`id="${id}"`),
+        `script=${inlineScriptPos} / ${id}=${src.indexOf(`id="${id}"`)}`);
     }
+
+    // (11) simulate()経由では到達できない契約を、ソース文字列で直接固定する。
+    //
+    // ⚠️ なぜ要るか: ラベルは /^[A-Za-z0-9_-]{1,20}$/ に制限されているため、
+    // encodeURIComponent は現在の入力集合に対して恒等関数になる。つまり
+    // 実装から ct のエンコードを外しても、simulate() を使うどの検査も緑のまま通る。
+    // これは仮説ではなく実績で、af81a90 では実際にエンコードが消えたまま
+    // 48/54件が全緑だった(opusレビューが履歴を追って検出)。
+    // A-1/A-2 で塞いだ「静かに緑」と全く同じ形の穴なので、同じ手口(ソース直検査)で塞ぐ。
+    // 許可リストを緩めた瞬間にここが注入面になる。
+    check('ct が encodeURIComponent を通っている(許可リストを緩めた時の注入防止)',
+      /&ct='\s*\+\s*encodeURIComponent\(/.test(src),
+      (src.match(/&ct='[^\n]*/) || ['(該当箇所なし)'])[0].trim());
+    check('pt が encodeURIComponent を通っている',
+      /\?pt='\s*\+\s*encodeURIComponent\(/.test(src),
+      (src.match(/\?pt='[^\n]*/) || ['(該当箇所なし)'])[0].trim());
   } else {
     check('iPhone: App Storeへ転送', false, 'JS構文エラーのためスキップ');
     check('Android: Playへ転送', false, 'JS構文エラーのためスキップ');
