@@ -141,22 +141,28 @@
   var isAndroid = /Android/i.test(ua);
 
   // Read the campaign label (?ref=yt-en etc.). Validated with an allow-list regex;
-  // anything that doesn't match is treated as "no label" (reject, never sanitize,
-  // to guard against URL/query injection).
-  function getRefLabel() {
+  // a match is lowercased and used, anything that doesn't match (or is missing/
+  // empty) falls back to 'default' (same behavior as the main app's
+  // resolveCampaignLabel). Allow-list, never sanitize, to guard against
+  // URL/query injection.
+  function resolveCampaignLabel() {
     var params;
-    try { params = new URLSearchParams(location.search || ''); } catch (e) { return ''; }
+    try { params = new URLSearchParams(location.search || ''); } catch (e) { return 'default'; }
     var v = params.get('ref') || '';
-    return /^[A-Za-z0-9_-]{1,40}$/.test(v) ? v : '';
+    return /^[A-Za-z0-9_-]{1,20}$/.test(v) ? v.toLowerCase() : 'default';
   }
-  var refLabel = getRefLabel();
+  var campaignLabel = resolveCampaignLabel();
+  // Namespace the value sent to the stores as dl_ (download page) so it never
+  // collides with the main app's ws_/wc_ column.
+  var namespacedLabel = 'dl_' + campaignLabel;
 
   // Play: attach the UTM string via referrer. The whole UTM string must be
   // encodeURIComponent'd as one piece — writing the & between UTM params raw
   // would truncate the value at the first param.
+  // The label always resolves (falling back to 'default'), so referrer is
+  // always attached.
   function buildPlayUrl() {
-    if (!refLabel) return PLAY_STORE_URL;
-    var utm = 'utm_source=swipetrip&utm_medium=dl_page&utm_campaign=' + refLabel;
+    var utm = 'utm_source=swipetrip&utm_medium=dl_page&utm_campaign=' + namespacedLabel;
     return PLAY_STORE_URL + '&referrer=' + encodeURIComponent(utm);
   }
 
@@ -164,9 +170,9 @@
   // unchanged. Attaching ct without pt can make App Store Connect treat the
   // link as invalid.
   function buildAppStoreUrl() {
-    if (!refLabel || !APP_STORE_PROVIDER_TOKEN) return APP_STORE_URL;
+    if (!APP_STORE_PROVIDER_TOKEN) return APP_STORE_URL;
     return APP_STORE_URL + '?pt=' + encodeURIComponent(APP_STORE_PROVIDER_TOKEN) +
-      '&ct=' + encodeURIComponent(refLabel) + '&mt=8';
+      '&ct=' + namespacedLabel + '&mt=8';
   }
 
   var appStoreTarget = buildAppStoreUrl();

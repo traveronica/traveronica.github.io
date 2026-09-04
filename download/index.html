@@ -133,30 +133,35 @@
   var isIOS = /iPhone|iPad|iPod/i.test(ua);
   var isAndroid = /Android/i.test(ua);
 
-  // 計測ラベル(?ref=yt-en 等)を取得。許可リスト方式で検証し、合致しない値は
-  // 「ラベル無し」として扱う(URL/パラメータ注入を防ぐため、禁止文字の除去はしない)。
-  function getRefLabel() {
+  // 計測ラベル(?ref=yt-en 等)を取得。許可リスト方式で検証し、合致すれば小文字化して
+  // 採用、合致しない・空・欠落なら 'default' に落とす(本体アプリの
+  // resolveCampaignLabel と同じ挙動。禁止文字の除去ではなく許可リストにするのは
+  // URL/パラメータ注入を防ぐため)。
+  function resolveCampaignLabel() {
     var params;
-    try { params = new URLSearchParams(location.search || ''); } catch (e) { return ''; }
+    try { params = new URLSearchParams(location.search || ''); } catch (e) { return 'default'; }
     var v = params.get('ref') || '';
-    return /^[A-Za-z0-9_-]{1,40}$/.test(v) ? v : '';
+    return /^[A-Za-z0-9_-]{1,20}$/.test(v) ? v.toLowerCase() : 'default';
   }
-  var refLabel = getRefLabel();
+  var campaignLabel = resolveCampaignLabel();
+  // ストアへ渡す値は dl_ 名前空間つき(本体アプリの ws_/wc_ と同じ列に生の値が
+  // 混ざらないようにする。DLページ経由の意)。
+  var namespacedLabel = 'dl_' + campaignLabel;
 
   // Play: referrer にUTMを載せる。UTM同士を区切る & は生のまま書かず、
   // 文字列全体をencodeURIComponentすること(そうしないと最初のUTMで値が切れる)。
+  // ラベルは常に解決される('default'を含む)ので、referrerは常に付与する。
   function buildPlayUrl() {
-    if (!refLabel) return PLAY_STORE_URL;
-    var utm = 'utm_source=swipetrip&utm_medium=dl_page&utm_campaign=' + refLabel;
+    var utm = 'utm_source=swipetrip&utm_medium=dl_page&utm_campaign=' + namespacedLabel;
     return PLAY_STORE_URL + '&referrer=' + encodeURIComponent(utm);
   }
 
   // App Store: プロバイダトークン未設定の間はURLを変えない(フェイルクローズ)。
   // pt無しでct等だけ付けるとApp Store Connect側で無効なリンク扱いになりうるため。
   function buildAppStoreUrl() {
-    if (!refLabel || !APP_STORE_PROVIDER_TOKEN) return APP_STORE_URL;
+    if (!APP_STORE_PROVIDER_TOKEN) return APP_STORE_URL;
     return APP_STORE_URL + '?pt=' + encodeURIComponent(APP_STORE_PROVIDER_TOKEN) +
-      '&ct=' + encodeURIComponent(refLabel) + '&mt=8';
+      '&ct=' + namespacedLabel + '&mt=8';
   }
 
   var appStoreTarget = buildAppStoreUrl();

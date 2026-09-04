@@ -218,86 +218,129 @@ function checkFile(file) {
     const iphone = simulate('Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15');
     const android = simulate('Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36');
     const pc = simulate('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36');
-    check('iPhone: App Storeへ転送', iphone.redirected === appConst, JSON.stringify(iphone));
-    check('Android: Playへ転送', android.redirected === playConst, JSON.stringify(android));
+    // ⚠️ この2件の軸は「UA分岐が正しい店へ向くか」だけ。**計測パラメータの中身は見ない**。
+    // 2026-09-04、計測タグ契約を「ref無しでも dl_default を付ける」に変えた際、ここが
+    // 完全一致(`=== appConst`)のままだったため、同じ入力(search='')に対して
+    // 「パラメータを付けるな」と「dl_defaultを付けろ」という相反する期待値が同居し、
+    // どんな実装でも同時に満たせない状態になった(実装レーンが検出)。
+    // 1ケース=1軸に戻すため前方一致にする。パラメータの中身は下の計測タグ節が見る。
+    check('iPhone: App Storeへ転送',
+      typeof iphone.redirected === 'string' && iphone.redirected.startsWith(appConst),
+      JSON.stringify(iphone.redirected));
+    check('Android: Playへ転送',
+      typeof android.redirected === 'string' && android.redirected.startsWith(playConst),
+      JSON.stringify(android.redirected));
     check('PC: 転送せず手動ボタンを表示', !pc.redirected && pc.manualShown, JSON.stringify(pc));
     check('全経路で最終的に手動ボタンが表示される(転送失敗時のフォールバック)',
       iphone.manualShown && android.manualShown && pc.manualShown);
 
     // -----------------------------------------------------------------------
-    // 計測タグ(?ref=)の伝播。2026-09-04追加。
+    // 計測タグ(?ref=)の伝播。2026-09-04追加 → 同日、本体アプリとの非互換が
+    // opusの振り返り監査で発覚したため契約を作り直した。
     //
-    // 目的: 動画→DLページ→ストアの流入を、動画1本ごとにストア側の獲得レポートで
-    // 数えられるようにする。Play は referrer に UTM を載せると Play Console の
+    // 目的: 動画→DLページ→ストアの流入を、ストア側の獲得レポートで数えられる
+    // ようにする。Play は referrer に UTM を載せると Play Console の
     // 「トラッキング対象チャネル(UTM)」に出る。事前のトークン取得は不要。
     // iOS は pt(プロバイダトークン)が無いと ct を付けても ASC 側で無効な
     // リンク扱いになりうるため、トークン未設定の間は URL を変えない(フェイルクローズ)。
-    // これは本体アプリ側 app/t/[token]+api.ts の buildAppStoreUrl と同じ方針。
     //
-    // ラベルの語彙は既存の `?ref=yt-en` 規約(Marketing/Movie/en/チャンネル設定.md)を流用する。
+    // 【最重要】ラベルの契約は本体アプリと一致させること。
+    // Play の utm_campaign と ASC の ct は**単一次元**で、本体アプリが送る値と
+    // 同じ列に並ぶ。規約がずれると後から「この行はどの経路か」を判別できない。
+    // 本体側の正(TravelApp リポジトリ):
+    //   app/t/[token]+api.ts  CAMPAIGN_LABEL_PATTERN = /^[A-Za-z0-9_-]{1,20}$/
+    //                         マッチ時 .toLowerCase() / 不一致・欠落は 'default'
+    //                         ストアへ渡すのは `ws_<label>`(名前空間付き)
+    //   app/city/[slug]+api.ts 同じパターン。渡すのは `wc_<slug>_<slot>`
+    //   docs/web-share-measurement.md にも「1〜20文字」「大文字は自動で小文字化」
+    //   「他の広告キャンペーンと混ざらないための名前空間」と明文化されている
+    // よってこのページの名前空間は `dl_` とする(DLページ経由の意)。
+    //
+    // ⚠️ 当初は {1,40}・小文字化なし・名前空間なし・不一致時は無付与、で実装して
+    // しまい、fixture 側が 40文字と大文字を「合格」として凍結していた。緩和は
+    // 新しい入力クラスを生むという教訓の同型再発なので、以下では
+    // 「旧基準では弾かれ新基準では通る/その逆」の境界を明示的に固定する。
     // -----------------------------------------------------------------------
+    const NS = 'dl_';
     const REF = 'yt-en';
-    const EXPECTED_UTM = encodeURIComponent(
-      `utm_source=swipetrip&utm_medium=dl_page&utm_campaign=${REF}`
+    const utmFor = (label) => encodeURIComponent(
+      `utm_source=swipetrip&utm_medium=dl_page&utm_campaign=${NS}${label}`
     );
+    const playFor = (label) => `${playConst}&referrer=${utmFor(label)}`;
+    const appFor = (label, pt) => `${appConst}?pt=${encodeURIComponent(pt)}&ct=${NS}${label}&mt=8`;
 
-    // (1) 最重要の回帰ガード: ref が無いときは今までと1文字も変わらないこと。
-    // 既存の転送・href検査は ref 無しで走っているため、ここでは「余計な
-    // クエリが足されていないか」を明示的に見る。
-    const noRef = simulate('Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36', '');
-    check('ref無し: Android転送先が従来どおり(余計なクエリを足さない)',
-      noRef.redirected === playConst, JSON.stringify(noRef.redirected));
-    const noRefIos = simulate('Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15', '');
-    check('ref無し: iPhone転送先が従来どおり',
-      noRefIos.redirected === appConst, JSON.stringify(noRefIos.redirected));
+    const ua = {
+      ios: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15',
+      android: 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36',
+      pc: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36',
+    };
 
-    // (2) ref 有り: Play の referrer が付く(転送先・手動ボタンの両方)
-    const withRef = simulate('Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36', `?ref=${REF}`);
+    // (1) ref 有り: Play の referrer が付く(転送先・手動ボタンの両方)
+    const withRef = simulate(ua.android, `?ref=${REF}`);
     check('ref有り: Android転送先にreferrerのUTMが付く',
-      typeof withRef.redirected === 'string' && withRef.redirected === `${playConst}&referrer=${EXPECTED_UTM}`,
-      JSON.stringify(withRef.redirected));
-    const withRefPc = simulate('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36', `?ref=${REF}`);
+      withRef.redirected === playFor(REF), JSON.stringify(withRef.redirected));
+    const withRefPc = simulate(ua.pc, `?ref=${REF}`);
     check('ref有り: 手動のAndroidボタンのhrefにもreferrerが付く',
-      withRefPc.androidHref === `${playConst}&referrer=${EXPECTED_UTM}`,
-      JSON.stringify(withRefPc.androidHref));
+      withRefPc.androidHref === playFor(REF), JSON.stringify(withRefPc.androidHref));
 
-    // (3) UTM同士の区切り `&` を生で書くと値が最初の1つで切れて計測が壊れる。
-    // referrer の値の内側に生の `&` や `=` が残っていないことを見る
-    // (encodeURIComponent されていれば %26 / %3D になっているはず)。
-    const refPart = typeof withRef.redirected === 'string'
-      ? (withRef.redirected.split('&referrer=')[1] || '') : '';
-    check('ref有り: referrerの値が丸ごとURLエンコードされている(生の&で分断されない)',
+    // (2) 名前空間。本体の ws_/wc_ と同じ列に生の `yt` が混ざるのを防ぐ。
+    check('utm_campaign に名前空間 dl_ が付く',
+      decodeURIComponent(withRef.redirected.split('&referrer=')[1] || '')
+        .includes(`utm_campaign=${NS}${REF}`),
+      decodeURIComponent(withRef.redirected.split('&referrer=')[1] || ''));
+
+    // (3) ref 無し・不正時は 'default' に落とす(本体の resolveCampaignLabel と同じ)。
+    // 「無付与」にすると DLページ経由の訪問が計測上オーガニックと区別できなくなる。
+    for (const [name, q] of [['ref無し', ''], ['空のref', '?ref='], ['他パラメータのみ', '?foo=bar']]) {
+      const r = simulate(ua.android, q);
+      check(`${name}: utm_campaign が dl_default になる`,
+        r.redirected === playFor('default'), JSON.stringify(r.redirected));
+    }
+
+    // (4) 大文字は小文字化する。しないと ?ref=YT と ?ref=yt が別キャンペーンに割れる。
+    const upper = simulate(ua.android, '?ref=YT-EN');
+    check('大文字のrefは小文字化される(YT-EN → dl_yt-en)',
+      upper.redirected === playFor('yt-en'), JSON.stringify(upper.redirected));
+
+    // (5) 上限は20文字(本体と一致)。★境界: 20は通り21は落ちる。
+    // 当初の実装は40まで通していたため、21〜40の帯が本体の制約を超えてASCへ出ていた。
+    const len20 = 'a'.repeat(20);
+    const len21 = 'a'.repeat(21);
+    check('★境界: 20文字ちょうどのrefは通る',
+      simulate(ua.android, `?ref=${len20}`).redirected === playFor(len20));
+    check('★境界: 21文字のrefは弾かれてdefaultになる(旧実装は通していた)',
+      simulate(ua.android, `?ref=${len21}`).redirected === playFor('default'));
+
+    // (6) 不正なラベルは default に落とす(URL/パラメータ注入の防止)。
+    // 許可リスト方式であること。禁止文字の除去でごまかしていないかを見る。
+    for (const bad of ['a&b=c', '../evil', 'x y', 'ラベル', 'a'.repeat(41), 'yt#frag', 'yt%20en']) {
+      const r = simulate(ua.android, `?ref=${encodeURIComponent(bad)}`);
+      check(`不正なref(${JSON.stringify(bad).slice(0, 22)})はdefaultに落ちる`,
+        r.redirected === playFor('default'), JSON.stringify(r.redirected));
+    }
+
+    // (7) UTM同士の区切り `&` を生で書くと値が最初の1つで切れて計測が壊れる。
+    const refPart = withRef.redirected.split('&referrer=')[1] || '';
+    check('referrerの値が丸ごとURLエンコードされている(生の&で分断されない)',
       refPart.length > 0 && !refPart.includes('&') && !refPart.includes('='),
       `referrer=${refPart}`);
 
-    // (4) 不正なラベルは無視する(URL/パラメータ注入の防止)。
-    // 許可するのは英数字・ハイフン・アンダースコアのみ、1〜40文字。
-    for (const bad of ['a&b=c', '../evil', 'x y', 'ラベル', 'a'.repeat(41), '']) {
-      const r = simulate('Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36',
-        `?ref=${encodeURIComponent(bad)}`);
-      check(`不正なref(${JSON.stringify(bad).slice(0, 20)})は計測パラメータを付けない`,
-        r.redirected === playConst, JSON.stringify(r.redirected));
-    }
-
-    // (5) iOS はプロバイダトークン未設定の間、ref があってもURLを変えない。
-    const iosWithRef = simulate('Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15', `?ref=${REF}`);
+    // (8) iOS。プロバイダトークンのフェイルクローズと、入れた時の配線を両方見る。
     const ptConst = (src.match(/APP_STORE_PROVIDER_TOKEN\s*=\s*'([^']*)'/) || [])[1];
     check('APP_STORE_PROVIDER_TOKEN定数が存在する', ptConst !== undefined, `値=${JSON.stringify(ptConst)}`);
+    const iosWithRef = simulate(ua.ios, `?ref=${REF}`);
     if (ptConst === '') {
-      check('iOS: プロバイダトークン未設定の間はrefがあってもURLを変えない(フェイルクローズ)',
+      check('iOS: トークン未設定ならrefがあってもURLを変えない(フェイルクローズ)',
         iosWithRef.redirected === appConst, JSON.stringify(iosWithRef.redirected));
-      // (6) トークンを入れれば ct が付くこと。定数だけ差し替えて評価する
-      // (この検査があるので「未設定だから何も起きない」を配線忘れの言い訳にできない)。
       const patched = inline.replace(/APP_STORE_PROVIDER_TOKEN\s*=\s*''/, "APP_STORE_PROVIDER_TOKEN = '123456'");
-      const iosPatched = simulate('Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15',
-        `?ref=${REF}`, patched);
       check('iOS: トークンを入れるとpt/ct/mtが付く(配線されていることの確認)',
-        iosPatched.redirected === `${appConst}?pt=123456&ct=${REF}&mt=8`,
-        JSON.stringify(iosPatched.redirected));
+        simulate(ua.ios, `?ref=${REF}`, patched).redirected === appFor(REF, '123456'));
     } else {
-      check('iOS: プロバイダトークン設定済みならct が付く',
-        iosWithRef.redirected === `${appConst}?pt=${encodeURIComponent(ptConst)}&ct=${REF}&mt=8`,
-        JSON.stringify(iosWithRef.redirected));
+      check('iOS: トークン設定済みならct が名前空間つきで付く',
+        iosWithRef.redirected === appFor(REF, ptConst), JSON.stringify(iosWithRef.redirected));
+      check('iOS: ref無しでも ct=dl_default が付く',
+        simulate(ua.ios, '').redirected === appFor('default', ptConst),
+        JSON.stringify(simulate(ua.ios, '').redirected));
     }
   } else {
     check('iPhone: App Storeへ転送', false, 'JS構文エラーのためスキップ');
